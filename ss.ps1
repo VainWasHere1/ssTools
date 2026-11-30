@@ -1,186 +1,51 @@
-#Requires -Version 5.1
-<#
-.SYNOPSIS
-    Downloads all tools in parallel, organized into group folders. ZIPs are extracted and then deleted.
-    Optionally adds C:\ss1 to Windows Defender exclusions (requires admin).
-.NOTES
-    Tune $MaxThreads to match your connection. 16 is default for speed.
-#>
+﻿[CmdletBinding()]
+param()
+
+# Works on Windows PowerShell 5.1 and PowerShell 7+ (#Requires is ignored by iex, so no #Requires here)
+$IsPS7 = $PSVersionTable.PSVersion.Major -ge 7
+
+# ── Privilege check ───────────────────────────────────────────────────────────
+if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Write-Host 'This script requires Administrator privileges.' -ForegroundColor Red
+    Write-Host 'Please re-run from an elevated PowerShell session.' -ForegroundColor Yellow
+    exit 1
+}
 
 $ProgressPreference = 'SilentlyContinue'
 
-# ── ASCII art banner ─────────────────────────────────────────────────────────
+# ── Required Assemblies & Connection Optimizations ───────────────────────────
+Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue
+Add-Type -AssemblyName System.IO.Compression -ErrorAction SilentlyContinue
+Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
 
-$Banner = @'
-                   .;:::;--.
-                  .::::::::::-.
-                 .::::::::::::::.
-           ,.....;_`-:::::::::::'
-          ::::::::::-._`:::::::/
-          ;::;-------._`--._`:;
-        .-'~~          ~`-. \/_____
-      .'                   `.:::::::
-    ,'                       `.::.;'
-   :      , ___         _      `--
-  :       '/   \       / `,     :
- :            .'\_   _/ (0;     :
- :           ,' (0\/  `. ~;     ;
-:           _;   ~;    `._;__   `--.
-:          ' `~~~~   _,-'    `.     `.
-`.                 .'         ;      :
- `.                `.        ,'      :
-  `.        /---\   `._____,-'       ;
-   `.         :                     ,'
-    `._       `._                  ,'
-       `-._      `---._____.--' _,'
-           `-._               ,'
-               ;              `._
-              :                 \`.
-              :               :: \ `.
-             :                  ::: `.
-            : ::    `Y'         : :: `.
-           ::::      ;           :  : `.
-           ::        :             : : `.
-           :         :               :  :
-           : ::     :'             :: : :
-           :  :     :                :: :
-'@
-
-# Print the ghost line by line (printer effect)
-foreach ($line in ($Banner -split "\r?\n")) {
-    Write-Host $line -ForegroundColor Blue
-    Start-Sleep -Milliseconds 10
+try {
+    [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]'Tls12, Tls13'
+} catch {
+    [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
 }
+[System.Net.ServicePointManager]::DefaultConnectionLimit = 64
+[System.Net.ServicePointManager]::Expect100Continue = $false
+[System.Net.ServicePointManager]::UseNagleAlgorithm = $false
 
-# Typewriter effect for the credit lines, centered under the ghost
-function Write-Typed {
-    param([string]$Text, [int]$Width = 42, [int]$DelayMs = 10)
-    $pad = [Math]::Max(0, [int](($Width - $Text.Length) / 2))
-    Write-Host (' ' * $pad) -NoNewline
-    foreach ($ch in $Text.ToCharArray()) {
-        Write-Host $ch -NoNewline -ForegroundColor Blue
-        Start-Sleep -Milliseconds $DelayMs
-    }
-    Write-Host ''
-}
+# ── ANSI palette ──────────────────────────────────────────────────────────────
+$e = [char]27
 
-Write-Host ''
-Write-Typed '~ SS TOOL-DOWNLOADER MADE BY VAIN ~'
-Write-Typed '@dramatic1987 on dc for errors'
-Write-Host ''
+$Blue        = "${e}[38;2;80;160;255m"
+$LtBlue      = "${e}[38;2;120;190;255m"
+$DkBlue      = "${e}[38;2;40;100;200m"
+$Cyan        = "${e}[38;2;100;220;230m"
+$Gold        = "${e}[38;2;255;215;0m"
+$Orange      = "${e}[38;2;255;140;0m"
+$DkOrange    = "${e}[38;2;200;90;10m"
+$Gray        = "${e}[38;2;155;155;155m"
 
-# ── recorder killer ─────────────────────────────
+$Green       = "${e}[38;2;80;220;80m"
+$Red         = "${e}[91m"
 
-$forbiddenProcesses = @(
+$Reset       = "${e}[0m"
+$Bold        = "${e}[1m"
 
-    "obs","obs32","obs64","streamlabs","camtasia","bandicam","xsplit",
-    "fraps","action","dxtory","sharex","screenrec","flashback","bdcam",
-    "gamebar","xboxgamebar","gamebarpresencewriter","broadcastdvr",
-    "steam","steamwebhelper","overwolf","teams","riotclientservices","epicgameslauncher",
-    "nvcontainer","nvdisplay.container","nvidiashare","nvbackend",
-    "nvsphelper64","nvstreamer","nvtray","nvtelemetry","nvfbc","nvifrex",
-    "amdsoftware","radeonsoftware","amdxcapture","amdenc","amddvr"
-)
-
-$detected = @{}
-$allProcs = Get-Process -ErrorAction SilentlyContinue
-
-foreach ($proc in $allProcs) {
-    try {
-        $name = $proc.Name.ToLower()
-        $isForbidden = $forbiddenProcesses -contains $name
-        $isCapture = $false
-
-        $modules = $proc.Modules.ModuleName
-        if (
-            $modules -contains "Windows.Graphics.Capture.dll" -or
-            $modules -match "graphicscapture" -or
-            $modules -match "nvencodeapi" -or
-            $modules -match "amdenc|amf"
-        ) {
-            $isCapture = $true
-        }
-
-        if (($isForbidden -or $isCapture) -and -not $detected.ContainsKey($name)) {
-            $detected[$name] = $proc.Name
-        }
-    } catch {}
-}
-
-foreach ($procName in $detected.Values) {
-    Get-Process -Name $procName -ErrorAction SilentlyContinue |
-        Stop-Process -Force -ErrorAction SilentlyContinue
-}
-
-# ── Defender Exclusion Prompt (with admin check & auto-elevation) ────────────
-
-$ExclusionPath = 'C:\ss1'
-
-function Test-Admin {
-    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
-    $principal = New-Object System.Security.Principal.WindowsPrincipal($identity)
-    $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
-}
-
-function Add-DefenderExclusion {
-    param([string]$Path)
-    try {
-        Add-MpPreference -ExclusionPath $Path -ErrorAction Stop
-        Write-Host "  [+] Added Defender exclusion for $Path" -ForegroundColor Blue
-        return $true
-    } catch {
-        Write-Host "  [x] Failed to add exclusion: $($_.Exception.Message)" -ForegroundColor Red
-        return $false
-    }
-}
-
-# Check if exclusion already exists
-$existingExclusions = (Get-MpPreference -ErrorAction SilentlyContinue).ExclusionPath
-if ($existingExclusions -contains $ExclusionPath) {
-    Write-Host "  [~] Defender exclusion for $ExclusionPath already exists." -ForegroundColor Blue
-} else {
-    Write-Host ""
-    Write-Host "Do you want to add '$ExclusionPath' to Windows Defender exclusion list?" -ForegroundColor Blue
-    Write-Host "This helps prevent false positives and improves performance. (Y/N)" -ForegroundColor Blue
-    $choice = Read-Host
-    if ($choice -eq 'Y' -or $choice -eq 'y') {
-        if (-not (Test-Admin)) {
-            Write-Host "  [!] Administrator rights required to modify Defender settings." -ForegroundColor Blue
-            Write-Host "  [*] Attempting to relaunch script as administrator..." -ForegroundColor Blue
-            $scriptPath = $MyInvocation.MyCommand.Path
-            $ScriptUrl  = 'https://raw.githubusercontent.com/Skidddddddddd/ssTools/refs/heads/main/ss.ps1'
-            $psi = New-Object System.Diagnostics.ProcessStartInfo
-            $psi.FileName = "powershell.exe"
-            if ($scriptPath) {
-                # Run from a local .ps1 file
-                $psi.Arguments = "-NoProfile -NoExit -ExecutionPolicy Bypass -File `"$scriptPath`""
-            } else {
-                # Run via irm | iex (no file on disk) - re-download in the elevated window
-                $psi.Arguments = "-NoProfile -NoExit -ExecutionPolicy Bypass -Command `"irm '$ScriptUrl' | iex`""
-            }
-            $psi.Verb = "runas"
-            try {
-                [void][System.Diagnostics.Process]::Start($psi)
-                exit
-            } catch {
-                Write-Host "  [x] Elevation failed: $($_.Exception.Message)" -ForegroundColor Red
-                Write-Host "  [x] Please run the script as Administrator manually to add the exclusion." -ForegroundColor Red
-            }
-        } else {
-            Add-DefenderExclusion -Path $ExclusionPath
-        }
-    } else {
-        Write-Host "  [-] Skipped Defender exclusion." -ForegroundColor Blue
-    }
-}
-
-Write-Host ""
-
-# ─────────────────────────────────────────────────────────────────────────────
-
-$BaseDir    = 'C:\ss1'
-$MaxThreads = 16
-
+# ── Tool groups ───────────────────────────────────────────────────────────────
 $Groups = [ordered]@{
     'Spokwn' = @(
         'https://github.com/spokwn/JournalTrace/releases/latest/download/JournalTrace.exe'
@@ -193,6 +58,26 @@ $Groups = [ordered]@{
         'https://github.com/spokwn/BamDeletedKeys/releases/latest/download/BamDeletedKeys.exe'
         'https://github.com/spokwn/Tool/releases/latest/download/espouken.exe'
         'https://github.com/spokwn/KernelLiveDumpTool/releases/download/v1.1/KernelLiveDumpTool.exe'
+    )
+    'Orbdiff' = @(
+        'https://github.com/Orbdiff/USNJournal_CLI/releases/download/v1.0/Journal_CLI.exe'
+        'https://github.com/Orbdiff/Fileless/releases/download/v1.3/fileless.exe'
+        'https://github.com/Orbdiff/StringsParser/releases/download/v1.2.1b/stringsparser.1.2.1b.exe'
+        'https://github.com/Orbdiff/PrefetchView/releases/download/v1.6.8/pv++.exe'
+        'https://github.com/Orbdiff/BAMReveal/releases/download/v1.3.1/BAMReveal.exe'
+        'https://github.com/Orbdiff/MFT-HardLink/releases/download/v1.2/HardLink.exe'
+        'https://github.com/Orbdiff/AmcacheParser/releases/download/v1.0/AmcacheParser.exe'
+        'https://github.com/Orbdiff/UserAssistView/releases/download/v1.0/UserAssistView.exe'
+        'https://github.com/Orbdiff/USBDetector/releases/download/v1.1/USBDetector.exe'
+        'https://github.com/Orbdiff/PFTrace/releases/download/v1.0.1/PFTrace.exe'
+        'https://github.com/Orbdiff/JARParser/releases/download/v1.2/JARParser.exe'
+        'https://github.com/Orbdiff/InjGen/releases/download/fork/InjGen.exe'
+    )
+    'MeowTools/Tonynoh' = @(
+        'https://github.com/MeowTonynoh/MeowClientFucker/releases/download/V1.1/MeowClientFucker.exe'
+        'https://github.com/MeowTonynoh/MeowResolver/releases/latest/download/MeowResolver.exe'
+        'https://github.com/MeowTonynoh/MeowDoomsdayFucker/releases/latest/download/MeowDoomsdayFucker.exe'
+        'https://github.com/MeowTonynoh/MeowImportsChecker/releases/download/MeowImportsChecker/MeowImportsChecker.exe'
     )
     'Nirsoft' = @(
         'https://www.nirsoft.net/utils/winprefetchview-x64.zip'
@@ -228,27 +113,26 @@ $Groups = [ordered]@{
         'https://download.ericzimmermanstools.com/net/ShellBagsExplorer.zip'
         'https://download.ericzimmermanstools.com/net/TimelineExplorer.zip'
         'https://download.ericzimmermanstools.com/net/AmcacheParser.zip'
+        'https://download.ericzimmermanstools.com/net9/MFTECmd.zip'
+        'https://builds.dotnet.microsoft.com/dotnet/Sdk/9.0.308/dotnet-sdk-9.0.308-win-x64.exe'
     )
     'Generic Tools' = @(
-        'https://github.com/winsiderss/si-builds/releases/download/3.2.25275.112/systeminformer-build-canary-setup.exe' #SystemInformer
-        'https://www.voidtools.com/Everything-1.4.1.1029.x64-Setup.exe' #Everything VoidTools
-        'https://www.dropbox.com/scl/fi/q428cz9l0uq50bg3azh57/AccessData_FTK_Imager_4.7.1.exe?rlkey=o6w5ot98zb3wpo12n4rlwowhb&st=230sgk3i&dl=1' #FtkImager
-        'https://github.com/horsicq/DIE-engine/releases/download/3.10/die_win64_portable_3.10_x64.zip' #Detect It Easy / DIE
-        'https://download.sysinternals.com/files/Autoruns.zip' #Autoruns
-        'https://github.com/Yamato-Security/hayabusa/releases/download/v3.7.0/hayabusa-3.7.0-win-x64.zip' #Hayabusa
-        'https://storage.googleapis.com/mfi-files/free_tools/MagnetRAMCapture/MRCv120.exe' #Magnetic RAM Capture
-        'https://github.com/sadreck/Spartacus/releases/download/v2.2.2/Spartacus-v2.2.2-x64.zip' #Spartacus
-        'https://github.com/TheCruZ/BootViewer/releases/download/v1.1.1/BootViewer-amd64.exe' #Bootviewer
+        'https://github.com/winsiderss/si-builds/releases/download/4.0.26245.218/systeminformer-build-canary-setup.exe'
+        'https://www.voidtools.com/Everything-1.4.1.1029.x64-Setup.exe'
+        'https://www.dropbox.com/scl/fi/q428cz9l0uq50bg3azh57/AccessData_FTK_Imager_4.7.1.exe?rlkey=o6w5ot98zb3wpo12n4rlwowhb&st=230sgk3i&dl=1'
+        'https://github.com/horsicq/DIE-engine/releases/download/3.10/die_win64_portable_3.10_x64.zip'
+        'https://github.com/Yamato-Security/hayabusa/releases/download/v4.1.0/hayabusa-4.1.0-win-x64.zip'
+        'https://storage.googleapis.com/mfi-files/free_tools/MagnetRAMCapture/MRCv120.exe'
+        'https://github.com/sadreck/Spartacus/releases/download/v2.2.2/Spartacus-v2.2.2-x64.zip'
+        'https://github.com/TheCruZ/BootViewer/releases/download/v1.1.1/BootViewer-amd64.exe'
+        'https://github.com/deathmarine/Luyten/releases/download/v0.5.4_Rebuilt_with_Latest_depenencies/luyten-0.5.4.exe'
+        'https://github.com/zedoonvm1/MarsPixelDumpAnalyzer/releases/download/Dev/MarsPixelDumpAnalyzer.exe'
+        'https://github.com/Sorted1/StormSS-Fuser-Finder/releases/download/Main/Storm.Fuser.Finder.zip'
+        'https://github.com/piespeas/MSC-Event-Viewer/releases/download/BETA/Event.Viewer.MSC.exe'
     )
-    'Tonynoh/Meow' = @(
-        'https://github.com/MeowTonynoh/MeowClientFucker/releases/download/V1.1/MeowClientFucker.exe'
-        'https://github.com/MeowTonynoh/MeowResolver/releases/download/V1.0/MeowResolver.exe'
-        'https://github.com/MeowTonynoh/MeowDoomsdayFucker/releases/download/V1.0/MeowDoomsdayFucker.exe'
-    )
-    'Red Lotus' = @(
-        'https://github.com/ItzIceHere/RedLotus-Task-Sentinel/releases/download/RL/RedLotusTaskSentinel.exe'
-        'https://github.com/ItzIceHere/RedLotus-Mod-Analyzer/releases/download/RL/RedLotusModAnalyzer.exe'
-        'https://github.com/ItzIceHere/RedLotusAltChecker/releases/download/RL/RedLotusAltChecker.exe'
+    'Vigil' = @(
+        'https://github.com/Inkenal/RegistryScanner/releases/latest/download/VigilsRegistryScanner.exe'
+        'https://github.com/Inkenal/TaskParser/releases/latest/download/VigilsTaskParser.exe'
     )
     'Detect.ac' = @(
         'https://detect.ac/tool/Autoruns++'
@@ -262,219 +146,489 @@ $Groups = [ordered]@{
         'https://detect.ac/tool/BamParser++'
         'https://detect.ac/tool/AmcacheParser++'
         'https://detect.ac/tool/BrowserDownloadsView++'
-	    'https://detect.ac/tool/Collector++'
-    )
-    'Orbdiff+' = @(
-        'https://github.com/Orbdiff/USNJournal_CLI/releases/download/v1.0/Journal_CLI.exe'
-        'https://github.com/Orbdiff/Fileless/releases/download/v1.3/fileless.exe'
-        'https://github.com/Orbdiff/StringsParser/releases/download/v1.2.1b/stringsparser.1.2.1b.exe'
+        'https://detect.ac/tool/Collector++'
+        'https://detect.ac/tool/ToolsDownloader++'
     )
 }
 
-# ── Build flat task list; force .exe extension for detect.ac tools ───────────
+# ── Helpers ───────────────────────────────────────────────────────────────────
+function Get-NextSSFolder {
+    $i = 1
+    while (Test-Path "C:\ss$i") { $i++ }
+    return "C:\ss$i"
+}
 
-$Tasks = [System.Collections.Generic.List[hashtable]]::new()
+# ── Native download engine ────────────────────────────────────────────────────
+$FastDlSource = @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 
-foreach ($Group in $Groups.GetEnumerator()) {
-    $GroupDir = Join-Path $BaseDir $Group.Key
-    [void](New-Item -ItemType Directory -Force -Path $GroupDir)
+public static class FastDl
+{
+    public sealed class Result { public string Url; public string Name; public bool Ok; }
 
-    foreach ($Url in $Group.Value) {
-        $uri = [System.Uri]$Url
-        $uriExt = [IO.Path]::GetExtension($uri.LocalPath)
-        
-        # For detect.ac tools, explicitly force .exe extension
-        if ($Group.Key -eq 'detect.ac tools') {
-            $toolName = $uri.Segments[-1].TrimEnd('/')
-            $fileName = "$toolName.exe"
-        } else {
-            $fileName = if ($uriExt) { [IO.Path]::GetFileName($uri.LocalPath) } else { '' }
-        }
+    const long SegMin = 8L * 1024 * 1024;
+    const int  Segs   = 4;
 
-        $Tasks.Add(@{
-            Url      = $Url
-            GroupDir = $GroupDir
-            Group    = $Group.Key
-            FileName = $fileName
-        })
+    public static Task<Result> Run(HttpClient c, string url, string dir, int buf)
+    {
+        return Task.Run(() => Do(c, url, dir, buf));
     }
-}
 
-# ── Worker scriptblock – now deletes ZIP after extraction ────────────────────
+    static string Clean(string n)
+    {
+        foreach (char ch in Path.GetInvalidFileNameChars()) n = n.Replace(ch, '_');
+        return n;
+    }
 
-$Worker = {
-    param(
-        [string]$Url,
-        [string]$GroupDir,
-        [string]$Group,
-        [string]$FileName
-    )
-
-    $ProgressPreference = 'SilentlyContinue'
-
-    # If no filename was provided (only happens for non-detect.ac tools without extension),
-    # try to get it via HEAD request.
-    if (-not $FileName) {
-        try {
-            $head = Invoke-WebRequest -Uri $Url -Method Head -UseBasicParsing -MaximumRedirection 10 -ErrorAction Stop
-            $cd   = $head.Headers['Content-Disposition']
-            if ($cd -match 'filename\*?=(?:UTF-8'''')?(?:"([^"]+)"|([^;\s\r\n]+))') {
-                $FileName = ($matches[1], $matches[2] | Where-Object { $_ })[0].Trim('"').Trim()
+    static string NameFromUrl(string url, HttpResponseMessage r)
+    {
+        if (r != null)
+        {
+            var cd = r.Content.Headers.ContentDisposition;
+            if (cd != null && !string.IsNullOrWhiteSpace(cd.FileName)) return Clean(cd.FileName.Trim('"'));
+            var uri = r.RequestMessage != null ? r.RequestMessage.RequestUri : null;
+            if (uri != null)
+            {
+                string n = Uri.UnescapeDataString(Path.GetFileName(uri.AbsolutePath));
+                if (!string.IsNullOrWhiteSpace(n) && Path.HasExtension(n)) return Clean(n);
             }
-        } catch { }
-
-        if (-not $FileName) {
-            $FileName = ([System.Uri]$Url).Segments[-1].TrimEnd('/') -replace '[^\w\.\-\+]', '_'
         }
+        if (Regex.IsMatch(url, @"/ToolsDownloader\+\+$")) return "ToolsDownloader++.exe";
+        if (Regex.IsMatch(url, @"/[A-Za-z0-9_\-]+\+\+$"))
+        {
+            string tail = Regex.Match(url, @"/([A-Za-z0-9_\-]+\+\+)$").Groups[1].Value;
+            if (!string.IsNullOrEmpty(tail)) return Clean(tail + ".exe");
+        }
+        return Clean(Uri.UnescapeDataString(Path.GetFileName(new Uri(url).AbsolutePath)));
     }
 
-    $FilePath = Join-Path $GroupDir $FileName
-    $IsZip    = $FileName -like '*.zip'
-    $Status   = 'OK'
-    $Err      = ''
+    static async Task<Result> Do(HttpClient c, string url, string dir, int buf)
+    {
+        string name;
+        try { name = NameFromUrl(url, null); } catch { name = url; }
+        if (string.IsNullOrWhiteSpace(name)) return new Result { Url = url, Name = url, Ok = false };
 
-    try {
-        if (Test-Path $FilePath) {
-            $Status = 'EXIST'
-            if ($IsZip) {
-                $xDir = Join-Path $GroupDir ([IO.Path]::GetFileNameWithoutExtension($FilePath))
-                if (-not (Test-Path $xDir)) {
-                    Expand-Archive -Path $FilePath -DestinationPath $xDir -Force
-                    $Status = 'EXIST_EXTRACTED'
-                    Remove-Item $FilePath -Force -ErrorAction SilentlyContinue
-                } else {
-                    # ZIP already extracted – delete the stale ZIP
-                    Remove-Item $FilePath -Force -ErrorAction SilentlyContinue
+        for (int attempt = 1; attempt <= 3; attempt++)
+        {
+            string dest = null;
+            string extractDir = null;
+            bool isZip = false;
+            try
+            {
+                using (var resp = await c.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
+                {
+                    resp.EnsureSuccessStatusCode();
+
+                    string better = NameFromUrl(url, resp);
+                    if (!string.IsNullOrWhiteSpace(better)) name = better;
+
+                    isZip = name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+                    string baseName = Path.GetFileNameWithoutExtension(name);
+                    string ext = Path.GetExtension(name);
+                    long len = resp.Content.Headers.ContentLength.HasValue ? resp.Content.Headers.ContentLength.Value : -1;
+
+                    bool ranges = false;
+                    foreach (string u in resp.Headers.AcceptRanges)
+                        if (string.Equals(u, "bytes", StringComparison.OrdinalIgnoreCase)) ranges = true;
+                    bool seg = attempt == 1 && ranges && len >= SegMin && resp.Content.Headers.ContentEncoding.Count == 0;
+
+                    FileStream fs = null;
+                    for (int n = 1; fs == null; n++)
+                    {
+                        if (n > 1000) throw new IOException("cannot allocate file name");
+                        string suf = n == 1 ? "" : "_" + n;
+                        string cand = Path.Combine(dir, baseName + suf + ext);
+                        string cdir = Path.Combine(dir, baseName + suf);
+                        if (isZip && Directory.Exists(cdir)) continue;
+                        try
+                        {
+                            fs = new FileStream(cand, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite,
+                                                4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                            dest = cand;
+                            extractDir = cdir;
+                        }
+                        catch (IOException)
+                        {
+                            if (!File.Exists(cand)) throw;
+                        }
+                    }
+
+                    using (fs)
+                    {
+                        if (len > 0) fs.SetLength(len);
+                        if (seg)
+                        {
+                            resp.Dispose();
+                            await Segmented(c, url, dest, len, buf).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            using (var ns = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                                await ns.CopyToAsync(fs, buf).ConfigureAwait(false);
+                            if (len > 0 && fs.Length != fs.Position) fs.SetLength(fs.Position);
+                        }
+                    }
+                }
+
+                if (isZip)
+                {
+                    string z = dest, d = extractDir;
+                    await Task.Run(() => Extract(z, d)).ConfigureAwait(false);
+                    File.Delete(dest);
+                    dest = null;
+                }
+                return new Result { Url = url, Name = name, Ok = true };
+            }
+            catch
+            {
+                try { if (dest != null && File.Exists(dest)) File.Delete(dest); } catch { }
+                try { if (isZip && extractDir != null && Directory.Exists(extractDir)) Directory.Delete(extractDir, true); } catch { }
+            }
+            if (attempt < 3) await Task.Delay(400 * attempt).ConfigureAwait(false);
+        }
+        return new Result { Url = url, Name = name, Ok = false };
+    }
+
+    static async Task Segmented(HttpClient c, string url, string path, long len, int buf)
+    {
+        long chunk = (len + Segs - 1) / Segs;
+        var tasks = new List<Task<long>>();
+        for (int i = 0; i < Segs; i++)
+        {
+            long from = i * chunk;
+            long to = Math.Min(len, from + chunk) - 1;
+            if (from > to) break;
+            tasks.Add(Seg(c, url, path, from, to, buf));
+        }
+        long total = 0;
+        foreach (long t in await Task.WhenAll(tasks).ConfigureAwait(false)) total += t;
+        if (total != len) throw new IOException("size mismatch");
+    }
+
+    static async Task<long> Seg(HttpClient c, string url, string path, long from, long to, int buf)
+    {
+        using (var req = new HttpRequestMessage(HttpMethod.Get, url))
+        {
+            req.Headers.Range = new RangeHeaderValue(from, to);
+            using (var r = await c.SendAsync(req, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
+            {
+                if (r.StatusCode != HttpStatusCode.PartialContent) throw new IOException("range not honoured");
+                using (var s = await r.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                using (var o = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite,
+                                              4096, FileOptions.Asynchronous))
+                {
+                    o.Seek(from, SeekOrigin.Begin);
+                    var b = new byte[buf];
+                    long pos = from;
+                    int n;
+                    while ((n = await s.ReadAsync(b, 0, b.Length).ConfigureAwait(false)) > 0)
+                    {
+                        await o.WriteAsync(b, 0, n).ConfigureAwait(false);
+                        pos += n;
+                    }
+                    return pos - from;
                 }
             }
         }
-        else {
-            Invoke-WebRequest -Uri $Url -OutFile $FilePath -UseBasicParsing -ErrorAction Stop
+    }
 
-            if ($IsZip) {
-                $xDir = Join-Path $GroupDir ([IO.Path]::GetFileNameWithoutExtension($FilePath))
-                Expand-Archive -Path $FilePath -DestinationPath $xDir -Force
-                $Status = 'OK_EXTRACTED'
-                Remove-Item $FilePath -Force -ErrorAction SilentlyContinue
+    static void Extract(string zip, string dir)
+    {
+        try { ZipFile.ExtractToDirectory(zip, dir); return; } catch { }
+
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        Directory.CreateDirectory(dir);
+        string root = Path.GetFullPath(dir + Path.DirectorySeparatorChar);
+        using (var a = ZipFile.OpenRead(zip))
+        {
+            foreach (var e in a.Entries)
+            {
+                string p = Path.GetFullPath(Path.Combine(dir, e.FullName));
+                if (!p.StartsWith(root, StringComparison.OrdinalIgnoreCase)) continue;
+                if (e.FullName.EndsWith("/") || e.FullName.EndsWith("\\")) { Directory.CreateDirectory(p); continue; }
+                Directory.CreateDirectory(Path.GetDirectoryName(p));
+                e.ExtractToFile(p, true);
             }
         }
     }
-    catch {
-        $Status = 'FAIL'
-        $Err    = $_.Exception.Message
-        if (Test-Path $FilePath) { Remove-Item $FilePath -Force -ErrorAction SilentlyContinue }
+}
+'@
+
+if ($IsPS7) {
+    $refs = @(
+        'System.Net.Http', 'System.Net.Primitives', 'System.IO.Compression', 'System.IO.Compression.ZipFile',
+        'System.Collections', 'System.Text.RegularExpressions', 'System.Threading.Tasks', 'System.Memory',
+        'System.Runtime', 'System.Runtime.InteropServices', 'Microsoft.Win32.Primitives', 'System.Linq'
+    )
+} else {
+    $refs = @('System.Net.Http', 'System.IO.Compression', 'System.IO.Compression.FileSystem')
+}
+
+try {
+    Add-Type -TypeDefinition $FastDlSource -ReferencedAssemblies $refs -ErrorAction Stop
+} catch {
+    Write-Host "  Failed to compile download engine: $($_.Exception.Message)" -ForegroundColor Red
+    exit 1
+}
+
+# ── Shared HTTP client ───────────────────────────────────────────────────────
+if ($IsPS7) {
+    $HttpHandler = [System.Net.Http.SocketsHttpHandler]::new()
+    $HttpHandler.PooledConnectionLifetime       = [TimeSpan]::FromMinutes(5)
+    $HttpHandler.EnableMultipleHttp2Connections = $true
+    $HttpHandler.AutomaticDecompression         = [System.Net.DecompressionMethods]'GZip, Deflate, Brotli'
+    $HttpHandler.ConnectTimeout                 = [TimeSpan]::FromSeconds(15)
+    $HttpHandler.InitialHttp2StreamWindowSize   = 16MB
+    $HttpHandler.MaxConnectionsPerServer        = 64
+} else {
+    $HttpHandler = New-Object System.Net.Http.HttpClientHandler
+    $HttpHandler.AutomaticDecompression = [System.Net.DecompressionMethods]'GZip, Deflate'
+    $HttpHandler.AllowAutoRedirect      = $true
+}
+
+$HttpClient = New-Object System.Net.Http.HttpClient($HttpHandler)
+$HttpClient.Timeout = [TimeSpan]::FromMinutes(10)
+if ($IsPS7) {
+    $HttpClient.DefaultRequestVersion = [Version]'2.0'
+    $HttpClient.DefaultVersionPolicy  = [System.Net.Http.HttpVersionPolicy]::RequestVersionOrLower
+}
+$HttpClient.DefaultRequestHeaders.UserAgent.ParseAdd('ssTools-Downloader/2.0')
+
+$BufferSize = 1048576
+
+# Pre-warm DNS + TCP + TLS
+$warmHosts = @($Groups.Values | ForEach-Object { $_ } | ForEach-Object { ([System.Uri]$_).GetLeftPart('Authority') }) +
+             'https://objects.githubusercontent.com', 'https://release-assets.githubusercontent.com' | Select-Object -Unique
+foreach ($h in $warmHosts) {
+    try {
+        $req = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Head, $h)
+        [void]$HttpClient.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead)
+    } catch {}
+}
+
+# ── Group downloader ─────────────────────────────────────────────────────────
+function Invoke-GroupDownload {
+    param(
+        [string[]]$Urls,
+        [string]$GroupFolder,
+        [System.Collections.Generic.List[string]]$FailedList
+    )
+
+    $tasks = New-Object 'System.Collections.Generic.List[System.Threading.Tasks.Task]'
+    $urlOf = @{}
+    foreach ($u in $Urls) {
+        $t = [FastDl]::Run($HttpClient, $u, $GroupFolder, $BufferSize)
+        $urlOf[$t.Id] = $u
+        $tasks.Add($t)
     }
 
-    [PSCustomObject]@{
-        Group    = $Group
-        FileName = $FileName
-        Status   = $Status
-        Error    = $Err
+    while ($tasks.Count -gt 0) {
+        $i = [System.Threading.Tasks.Task]::WaitAny($tasks.ToArray())
+        $t = $tasks[$i]
+        $tasks.RemoveAt($i)
+        $url = $urlOf[$t.Id]
+        $r = $null
+        try { $r = $t.Result } catch {}
+        if ($r -and $r.Ok) {
+            Write-Host "    ${DkBlue}↓ ${Blue}$($r.Name)${Reset} ${Green}✓${Reset}"
+        } else {
+            $name = if ($r) { $r.Name } else { $url }
+            Write-Host "    ${DkBlue}↓ ${Blue}$name${Reset} ${Red}✗${Reset}"
+            $FailedList.Add($url)
+        }
     }
 }
 
-# ── Create RunspacePool and submit all jobs ──────────────────────────────────
-
-$Pool = [RunspaceFactory]::CreateRunspacePool(1, $MaxThreads)
-$Pool.ApartmentState = 'STA'
-$Pool.Open()
-
-$Jobs = [System.Collections.Generic.List[PSCustomObject]]::new()
-
-foreach ($Task in $Tasks) {
-    $ps = [PowerShell]::Create()
-    $ps.RunspacePool = $Pool
-    [void]$ps.AddScript($Worker)
-    [void]$ps.AddParameter('Url',      $Task.Url)
-    [void]$ps.AddParameter('GroupDir', $Task.GroupDir)
-    [void]$ps.AddParameter('Group',    $Task.Group)
-    [void]$ps.AddParameter('FileName', $Task.FileName)
-
-    $Jobs.Add([PSCustomObject]@{
-        PS     = $ps
-        Handle = $ps.BeginInvoke()
-    })
+function Show-Banner {
+    Clear-Host
+    Write-Host ""
+    Write-Host "${Blue}${Bold}   ███████╗███████╗    ████████╗ ██████╗  ██████╗ ██╗     ███████╗${Reset}"
+    Write-Host "${Blue}${Bold}   ██╔════╝██╔════╝    ╚══██╔══╝██╔═══██╗██╔═══██╗██║     ██╔════╝${Reset}"
+    Write-Host "${LtBlue}${Bold}   ███████╗███████╗       ██║   ██║   ██║██║   ██║██║     ███████╗${Reset}"
+    Write-Host "${LtBlue}${Bold}   ╚════██║╚════██║       ██║   ██║   ██║██║   ██║██║     ╚════██║${Reset}"
+    Write-Host "${DkBlue}${Bold}   ███████║███████║       ██║   ╚██████╔╝╚██████╔╝███████╗███████║${Reset}"
+    Write-Host "${DkBlue}${Bold}   ╚══════╝╚══════╝       ╚═╝    ╚═════╝  ╚═════╝ ╚══════╝╚══════╝${Reset}"
+    Write-Host ""
+    Write-Host "${Gray}                  SS Tool-Downloader  •  Made By Vain${Reset}"
+    Write-Host "${Gray}                     @dramatic1987 on dc for errors${Reset}"
+    Write-Host "${DkBlue}  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${Reset}"
+    Write-Host ""
 }
 
-# ── Poll for completed jobs and print each result as it finishes ──────────────
+# ── Recorder killer ───────────────────────────────────────────────────────────
+# Only target known standalone recorders by name. Never touch GPU driver host
+# processes (nvcontainer, NVDisplay.Container, radeonsoftware, ...) — killing
+# them crashes the display driver and black-screens the machine. Never scan
+# module lists either — DWM and other critical system processes legitimately
+# load Windows.Graphics.Capture.dll / nvencodeapi, and force-killing DWM kills
+# the desktop.
+$forbiddenProcesses = @(
+    "obs","obs32","obs64","obs-browser-page",
+    "streamlabs","streamlabs obs",
+    "camtasia","camtasiastudio",
+    "bandicam",
+    "xsplit","xsplit.core","xsplit.broadcaster",
+    "fraps","action","dxtory","sharex","screenrec","flashback","bdcam",
+    "gamebar","xboxgamebar","gamebarpresencewriter","broadcastdvr","broadcastdvrserver"
+)
 
-$Total   = $Jobs.Count
-$Done    = 0
-$Pad     = $Total.ToString().Length
-$Results = [System.Collections.Generic.List[PSCustomObject]]::new()
+foreach ($procName in $forbiddenProcesses) {
+    Get-Process -Name $procName -ErrorAction SilentlyContinue |
+        Stop-Process -Force -ErrorAction SilentlyContinue
+}
 
-Write-Host ''
-Write-Host 'Parallel Tool Downloader' -ForegroundColor Blue
-Write-Host '========================' -ForegroundColor Blue
-Write-Host "  Files : $Total   Threads : $MaxThreads   Output : $BaseDir" -ForegroundColor Blue
-Write-Host ''
+# ── Main ──────────────────────────────────────────────────────────────────────
+Show-Banner
 
-while ($Jobs.Count -gt 0) {
-    $completed = @($Jobs | Where-Object { $_.Handle.IsCompleted })
+$ssFolder   = Get-NextSSFolder
+$totalTools = ($Groups.Values | ForEach-Object { $_.Count } | Measure-Object -Sum).Sum
 
-    foreach ($Job in $completed) {
-        $r = $Job.PS.EndInvoke($Job.Handle)[0]
-        [void]$Job.PS.Dispose()
-        $Results.Add($r)
-        [void]$Jobs.Remove($Job)
-        $Done++
+Write-Host "  ${Blue}Output folder  ${LtBlue}$ssFolder${Reset}"
+Write-Host "  ${Blue}Total tools    ${LtBlue}$totalTools${Reset} ${Gray}across $($Groups.Count) groups${Reset}"
+Write-Host ""
 
-        $counter = '  [{0}{1}/{2}]' -f (' ' * ($Pad - $Done.ToString().Length)), $Done, $Total
+# ── Download mode prompt ──────────────────────────────────────────────────────
+Write-Host "  ${LtBlue}Download mode:${Reset}"
+Write-Host ""
+Write-Host "    ${DkBlue}[A]${Blue}  All tools ${Gray}($totalTools files)${Reset}"
+Write-Host "    ${DkBlue}[B]${Blue}  Choose specific groups${Reset}"
+Write-Host ""
+$mode = (Read-Host "  >").Trim().ToUpper()
 
-        switch ($r.Status) {
-            'OK'              { Write-Host "$counter  [+]  [$($r.Group)]  $($r.FileName)"               -ForegroundColor Green   }
-            'OK_EXTRACTED'    { Write-Host "$counter  [+]  [$($r.Group)]  $($r.FileName)  -> extracted + zip removed" -ForegroundColor Green }
-            'EXIST'           { Write-Host "$counter  [~]  [$($r.Group)]  $($r.FileName)"               -ForegroundColor Blue }
-            'EXIST_EXTRACTED' { Write-Host "$counter  [~]  [$($r.Group)]  $($r.FileName)  -> re‑extracted + zip removed" -ForegroundColor Blue }
-            'FAIL'            {
-                                Write-Host "$counter  [x]  [$($r.Group)]  $($r.FileName)"               -ForegroundColor Red
-                                Write-Host ((' ' * ($Pad + 16)) + $r.Error)                             -ForegroundColor Red
-                              }
+[string[]]$selectedNames = @()
+
+if ($mode -eq 'A' -or $mode -eq '1') {
+    $selectedNames = @($Groups.Keys)
+} elseif ($mode -eq 'B' -or $mode -eq '2') {
+    Write-Host ""
+    $groupKeys = @($Groups.Keys)
+    Write-Host "  ${LtBlue}Available groups:${Reset}"
+    Write-Host ""
+    for ($i = 0; $i -lt $groupKeys.Count; $i++) {
+        $cnt = $Groups[$groupKeys[$i]].Count
+        Write-Host "    ${DkBlue}[$($i + 1)]${Blue} $($groupKeys[$i]) ${Gray}($cnt tools)${Reset}"
+    }
+    Write-Host ""
+    Write-Host "  ${LtBlue}Enter group numbers separated by commas ${Gray}(e.g. 1,3,5)${LtBlue}:${Reset}"
+    $raw = (Read-Host "  >").Trim()
+
+    foreach ($part in ($raw -split ',')) {
+        $part = $part.Trim()
+        if ($part -match '^\d+$') {
+            $idx = [int]$part - 1
+            if ($idx -ge 0 -and $idx -lt $groupKeys.Count) {
+                $selectedNames += $groupKeys[$idx]
+            }
         }
     }
 
-    if ($Jobs.Count -gt 0) { Start-Sleep -Milliseconds 150 }
+    if ($selectedNames.Count -eq 0) {
+        Write-Host ""
+        Write-Host "  ${Red}No valid groups selected. Exiting.${Reset}"
+        exit 0
+    }
+} else {
+    Write-Host ""
+    Write-Host "  ${Red}Invalid choice. Exiting.${Reset}"
+    exit 0
 }
 
-$Pool.Close()
-$Pool.Dispose()
+# ── Confirmation ──────────────────────────────────────────────────────────────
+Write-Host ""
+Write-Host "  ${LtBlue}Selected groups:${Reset}"
+Write-Host ""
+$totalSelected = 0
+foreach ($name in $selectedNames) {
+    $cnt = $Groups[$name].Count
+    $totalSelected += $cnt
+    Write-Host "    ${Blue}• $name ${Gray}($cnt tools)${Reset}"
+}
+Write-Host ""
+Write-Host "  ${LtBlue}Files to download: ${Blue}$totalSelected${Reset}"
+Write-Host ""
+$confirm = (Read-Host "  ${LtBlue}Proceed? [Y/N]  >${Reset}").Trim().ToUpper()
+if ($confirm -ne 'Y') {
+    Write-Host ""
+    Write-Host "  ${Red}Aborted.${Reset}"
+    exit 0
+}
 
-# ── Summary ───────────────────────────────────────────────────────────────────
+# ── Setup output folder + AV exclusion ───────────────────────────────────────
+Write-Host ""
+Write-Host "  ${Blue}Creating ${LtBlue}$ssFolder${Blue}...${Reset}" -NoNewline
+$null = New-Item -ItemType Directory -Path $ssFolder -Force
+Write-Host " ${Green}✓${Reset}"
 
-$cOk   = @($Results | Where-Object { $_.Status -like 'OK*'    }).Count
-$cSkip = @($Results | Where-Object { $_.Status -like 'EXIST*' }).Count
-$cFail = @($Results | Where-Object { $_.Status -eq   'FAIL'   }).Count
-
-Write-Host ''
-Write-Host '─────────────────────────────────────────' -ForegroundColor Blue
-Write-Host "  Downloaded : $cOk"   -ForegroundColor Green
-Write-Host "  Skipped    : $cSkip" -ForegroundColor Blue
-
-if ($cFail -gt 0) {
-    Write-Host "  Failed     : $cFail" -ForegroundColor Red
-    Write-Host ''
-    Write-Host '  Failed files:' -ForegroundColor Red
-    $Results | Where-Object Status -eq 'FAIL' | ForEach-Object {
-        Write-Host "    [$($_.Group)]  $($_.FileName)" -ForegroundColor Red
-        Write-Host "    $($_.Error)"                   -ForegroundColor Red
+Write-Host "  ${Blue}Adding Windows Defender exclusion...${Reset}" -NoNewline
+if (-not (Get-Command -Name 'Add-MpPreference' -ErrorAction SilentlyContinue)) {
+    Write-Host " ${Gray}skipped (Defender not present)${Reset}"
+} else {
+    try {
+        Add-MpPreference -ExclusionPath $ssFolder -ErrorAction Stop
+        Write-Host " ${Green}✓${Reset}"
+    } catch {
+        Write-Host " ${Red}✗ (non-fatal — $_)${Reset}"
     }
 }
 
-Write-Host "  Output     : $BaseDir" -ForegroundColor Blue
-Write-Host ''
+# ── Download ──────────────────────────────────────────────────────────────────
+$failed = New-Object 'System.Collections.Generic.List[string]'
 
-# ── Additional items: C:\data ────────────────────────────────────────────────
+foreach ($groupName in $selectedNames) {
+    $urls     = $Groups[$groupName]
+    $groupDir = Join-Path $ssFolder $groupName
+    $null = New-Item -ItemType Directory -Path $groupDir -Force
 
-Write-Host ''
-Write-Host 'Processing additional items...' -ForegroundColor Blue
+    Write-Host ""
+    Write-Host "  ${LtBlue}━━━ $groupName ${Gray}($($urls.Count) tools)${Reset}"
+    Write-Host ""
 
-$DataFolder = 'C:\data'
-if (-not (Test-Path $DataFolder)) {
-    New-Item -ItemType Directory -Path $DataFolder -Force | Out-Null
-    Write-Host '  [+] Created folder: C:\data' -ForegroundColor Blue
-} else {
-    Write-Host '  [~] Folder already exists: C:\data' -ForegroundColor Blue
+    Invoke-GroupDownload -Urls $urls -GroupFolder $groupDir -FailedList $failed
 }
 
-Write-Host ''
-Write-Host 'All tasks completed.' -ForegroundColor Blue
+$HttpClient.Dispose()
+$HttpHandler.Dispose()
+
+# ── Rename detect.ac tools that arrived without .exe extension ───────────────
+$noExtTools = Get-ChildItem -Path $ssFolder -Recurse -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.BaseName -match '\+\+$' -and $_.Extension -eq '' }
+
+foreach ($tool in $noExtTools) {
+    $newName = $tool.Name + '.exe'
+    try {
+        Rename-Item -LiteralPath $tool.FullName -NewName $newName -Force -ErrorAction Stop
+        Write-Host "  ${Green}✓ Renamed $($tool.Name) -> $newName${Reset}"
+    } catch {
+        Write-Host "  ${Red}✗ Failed to rename $($tool.Name): $($_.Exception.Message)${Reset}"
+    }
+}
+
+# ── Summary ───────────────────────────────────────────────────────────────────
+$succeeded = $totalSelected - $failed.Count
+
+Write-Host ""
+Write-Host "  ${DkBlue}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${Reset}"
+Write-Host "  ${Green}✓ Downloaded : $succeeded / $totalSelected${Reset}"
+
+if ($failed.Count -gt 0) {
+    Write-Host "  ${Red}✗ Failed     : $($failed.Count)${Reset}"
+    Write-Host ""
+    Write-Host "  ${Red}Failed URLs:${Reset}"
+
+    foreach ($f in $failed) {
+        Write-Host "    ${Gray}$f${Reset}"
+    }
+}
+
+Write-Host ""
+Write-Host "  ${Blue}Tools saved to ${LtBlue}$ssFolder${Reset}"
+Write-Host "  ${DkBlue}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${Reset}"
+Write-Host ""
