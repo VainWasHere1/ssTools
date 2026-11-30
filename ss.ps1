@@ -1,7 +1,4 @@
-﻿[CmdletBinding()]
-param()
-
-# Works on Windows PowerShell 5.1 and PowerShell 7+ (#Requires is ignored by iex, so no #Requires here)
+﻿# Works on Windows PowerShell 5.1 and PowerShell 7+ (#Requires is ignored by iex, so no #Requires here)
 $IsPS7 = $PSVersionTable.PSVersion.Major -ge 7
 
 # ── Privilege check ───────────────────────────────────────────────────────────
