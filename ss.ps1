@@ -1,4 +1,7 @@
-# Works on Windows PowerShell 5.1 and PowerShell 7+
+﻿[CmdletBinding()]
+param()
+
+# Works on Windows PowerShell 5.1 and PowerShell 7+ (#Requires is ignored by iex, so no #Requires here)
 $IsPS7 = $PSVersionTable.PSVersion.Major -ge 7
 
 # ── Privilege check ───────────────────────────────────────────────────────────
@@ -153,57 +156,6 @@ function Get-NextSSFolder {
     $i = 1
     while (Test-Path "C:\ss$i") { $i++ }
     return "C:\ss$i"
-}
-
-# Read a line from the actual console, not the $input pipeline. Launching the
-# script via `irm ... | iex` leaves PowerShell's stdin closed, which makes
-# Read-Host return "" immediately instead of waiting for the user. Opening
-# CONIN$ with the Win32 API bypasses any stdin redirection.
-if (-not ('SsTools.ConsoleIO' -as [type])) {
-    Add-Type -Namespace SsTools -Name ConsoleIO -MemberDefinition @'
-        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError=true, CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
-        static extern System.IntPtr CreateFileW(string lpFileName, uint dwDesiredAccess,
-            uint dwShareMode, System.IntPtr lpSecurityAttributes, uint dwCreationDisposition,
-            uint dwFlagsAndAttributes, System.IntPtr hTemplateFile);
-
-        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError=true, CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
-        static extern bool ReadConsoleW(System.IntPtr hConsoleInput, System.Text.StringBuilder lpBuffer,
-            uint nNumberOfCharsToRead, out uint lpNumberOfCharsRead, System.IntPtr pInputControl);
-
-        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError=true)]
-        static extern bool CloseHandle(System.IntPtr hObject);
-
-        public static string ReadLine()
-        {
-            System.IntPtr h = CreateFileW("CONIN$", 0xC0000000, 3, System.IntPtr.Zero, 3, 0, System.IntPtr.Zero);
-            if (h == new System.IntPtr(-1)) return null;
-            try
-            {
-                System.Text.StringBuilder sb = new System.Text.StringBuilder(1024);
-                uint read;
-                if (!ReadConsoleW(h, sb, 1024, out read, System.IntPtr.Zero)) return null;
-                string s = sb.ToString(0, (int)read);
-                return s.TrimEnd('\r', '\n');
-            }
-            finally { CloseHandle(h); }
-        }
-'@
-}
-
-function Read-ConsoleLine {
-    param([string]$Prompt)
-    # When stdin is a real TTY, Read-Host works fine and draws its own prompt.
-    # Only reach for CONIN$ when stdin is redirected (the irm|iex case), so we
-    # don't end up printing the prompt twice.
-    if (-not [Console]::IsInputRedirected) {
-        return (Read-Host $Prompt)
-    }
-    Write-Host -NoNewline "${Prompt}: "
-    try {
-        $line = [SsTools.ConsoleIO]::ReadLine()
-        if ($null -ne $line) { return $line }
-    } catch {}
-    return ''
 }
 
 # ── Native download engine ────────────────────────────────────────────────────
@@ -506,12 +458,12 @@ function Show-Banner {
     Write-Host "${DkBlue}${Bold}   ╚══════╝╚══════╝       ╚═╝    ╚═════╝  ╚═════╝ ╚══════╝╚══════╝${Reset}"
     Write-Host ""
     Write-Host "${Gray}                  SS Tool-Downloader  •  Made By Vain${Reset}"
-    Write-Host "${Gray}                     @dramatic1987 on dc for errors${Reset}"
+    Write-Host "${Gray}                     @byev_v on dc for errors${Reset}"
     Write-Host "${DkBlue}  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${Reset}"
     Write-Host ""
 }
 
-# ── Recorder killer ───────────────────────────────────────────────────────────
+# ── Recorder killer ─────────────────────────────────────────────────────────
 # Only target known standalone recorders by name. Never touch GPU driver host
 # processes (nvcontainer, NVDisplay.Container, radeonsoftware, ...) — killing
 # them crashes the display driver and black-screens the machine. Never scan
@@ -549,7 +501,7 @@ Write-Host ""
 Write-Host "    ${DkBlue}[A]${Blue}  All tools ${Gray}($totalTools files)${Reset}"
 Write-Host "    ${DkBlue}[B]${Blue}  Choose specific groups${Reset}"
 Write-Host ""
-$mode = (Read-ConsoleLine "  >").Trim().ToUpper()
+$mode = (Read-Host "  >").Trim().ToUpper()
 
 [string[]]$selectedNames = @()
 
@@ -566,7 +518,7 @@ if ($mode -eq 'A' -or $mode -eq '1') {
     }
     Write-Host ""
     Write-Host "  ${LtBlue}Enter group numbers separated by commas ${Gray}(e.g. 1,3,5)${LtBlue}:${Reset}"
-    $raw = (Read-ConsoleLine "  >").Trim()
+    $raw = (Read-Host "  >").Trim()
 
     foreach ($part in ($raw -split ',')) {
         $part = $part.Trim()
@@ -602,7 +554,7 @@ foreach ($name in $selectedNames) {
 Write-Host ""
 Write-Host "  ${LtBlue}Files to download: ${Blue}$totalSelected${Reset}"
 Write-Host ""
-$confirm = (Read-ConsoleLine "  ${LtBlue}Proceed? [Y/N]  >${Reset}").Trim().ToUpper()
+$confirm = (Read-Host "  ${LtBlue}Proceed? [Y/N]  >${Reset}").Trim().ToUpper()
 if ($confirm -ne 'Y') {
     Write-Host ""
     Write-Host "  ${Red}Aborted.${Reset}"
