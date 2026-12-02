@@ -1,4 +1,4 @@
-﻿# Works on Windows PowerShell 5.1 and PowerShell 7+ (#Requires is ignored by iex, so no #Requires here)
+﻿# Works on Windows PowerShell 5.1 and PowerShell 7+
 $IsPS7 = $PSVersionTable.PSVersion.Major -ge 7
 
 # ── Privilege check ───────────────────────────────────────────────────────────
@@ -462,7 +462,7 @@ function Show-Banner {
 
 # ── Recorder killer ─────────────────────────────────────────────────────────
 # Only target known standalone recorders by name. Never touch GPU driver host
-# processes (nvcontainer, NVDisplay.Container, radeonsoftware, ...) — killing
+# processes (nvcontainer, NVDisplay.Containpowershell -NoProfile -ExecutionPolicy Bypass -Command "iex (irm https://raw.githubusercontent.com/VainWasHere1/ssTools/main/ss.ps1)"er, radeonsoftware, ...) — killing
 # them crashes the display driver and black-screens the machine. Never scan
 # module lists either — DWM and other critical system processes legitimately
 # load Windows.Graphics.Capture.dll / nvencodeapi, and force-killing DWM kills
