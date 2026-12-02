@@ -155,6 +155,25 @@ function Get-NextSSFolder {
     return "C:\ss$i"
 }
 
+# Read a line from the actual console, not the $input pipeline. Launching the
+# script via `irm ... | iex` leaves PowerShell's stdin closed, which makes
+# Read-Host return "" immediately instead of waiting for the user.
+function Read-ConsoleLine {
+    param([string]$Prompt)
+    Write-Host -NoNewline "${Prompt}: "
+    try {
+        $fs = [System.IO.File]::OpenRead('CONIN$')
+        $sr = New-Object System.IO.StreamReader($fs)
+        $line = $sr.ReadLine()
+        $sr.Dispose()
+        $fs.Dispose()
+        if ($null -eq $line) { return '' }
+        return $line
+    } catch {
+        return (Read-Host $Prompt)
+    }
+}
+
 # ── Native download engine ────────────────────────────────────────────────────
 $FastDlSource = @'
 using System;
@@ -498,7 +517,7 @@ Write-Host ""
 Write-Host "    ${DkBlue}[A]${Blue}  All tools ${Gray}($totalTools files)${Reset}"
 Write-Host "    ${DkBlue}[B]${Blue}  Choose specific groups${Reset}"
 Write-Host ""
-$mode = (Read-Host "  >").Trim().ToUpper()
+$mode = (Read-ConsoleLine "  >").Trim().ToUpper()
 
 [string[]]$selectedNames = @()
 
@@ -515,7 +534,7 @@ if ($mode -eq 'A' -or $mode -eq '1') {
     }
     Write-Host ""
     Write-Host "  ${LtBlue}Enter group numbers separated by commas ${Gray}(e.g. 1,3,5)${LtBlue}:${Reset}"
-    $raw = (Read-Host "  >").Trim()
+    $raw = (Read-ConsoleLine "  >").Trim()
 
     foreach ($part in ($raw -split ',')) {
         $part = $part.Trim()
@@ -551,7 +570,7 @@ foreach ($name in $selectedNames) {
 Write-Host ""
 Write-Host "  ${LtBlue}Files to download: ${Blue}$totalSelected${Reset}"
 Write-Host ""
-$confirm = (Read-Host "  ${LtBlue}Proceed? [Y/N]  >${Reset}").Trim().ToUpper()
+$confirm = (Read-ConsoleLine "  ${LtBlue}Proceed? [Y/N]  >${Reset}").Trim().ToUpper()
 if ($confirm -ne 'Y') {
     Write-Host ""
     Write-Host "  ${Red}Aborted.${Reset}"
