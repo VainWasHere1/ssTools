@@ -157,21 +157,47 @@ function Get-NextSSFolder {
 
 # Read a line from the actual console, not the $input pipeline. Launching the
 # script via `irm ... | iex` leaves PowerShell's stdin closed, which makes
-# Read-Host return "" immediately instead of waiting for the user.
+# Read-Host return "" immediately instead of waiting for the user. Opening
+# CONIN$ with the Win32 API bypasses any stdin redirection.
+if (-not ('SsTools.ConsoleIO' -as [type])) {
+    Add-Type -Namespace SsTools -Name ConsoleIO -MemberDefinition @'
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError=true, CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern System.IntPtr CreateFileW(string lpFileName, uint dwDesiredAccess,
+            uint dwShareMode, System.IntPtr lpSecurityAttributes, uint dwCreationDisposition,
+            uint dwFlagsAndAttributes, System.IntPtr hTemplateFile);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError=true, CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern bool ReadConsoleW(System.IntPtr hConsoleInput, System.Text.StringBuilder lpBuffer,
+            uint nNumberOfCharsToRead, out uint lpNumberOfCharsRead, System.IntPtr pInputControl);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError=true)]
+        static extern bool CloseHandle(System.IntPtr hObject);
+
+        public static string ReadLine()
+        {
+            System.IntPtr h = CreateFileW("CONIN$", 0xC0000000, 3, System.IntPtr.Zero, 3, 0, System.IntPtr.Zero);
+            if (h == new System.IntPtr(-1)) return null;
+            try
+            {
+                System.Text.StringBuilder sb = new System.Text.StringBuilder(1024);
+                uint read;
+                if (!ReadConsoleW(h, sb, 1024, out read, System.IntPtr.Zero)) return null;
+                string s = sb.ToString(0, (int)read);
+                return s.TrimEnd('\r', '\n');
+            }
+            finally { CloseHandle(h); }
+        }
+'@
+}
+
 function Read-ConsoleLine {
     param([string]$Prompt)
     Write-Host -NoNewline "${Prompt}: "
     try {
-        $fs = [System.IO.File]::OpenRead('CONIN$')
-        $sr = New-Object System.IO.StreamReader($fs)
-        $line = $sr.ReadLine()
-        $sr.Dispose()
-        $fs.Dispose()
-        if ($null -eq $line) { return '' }
-        return $line
-    } catch {
-        return (Read-Host $Prompt)
-    }
+        $line = [SsTools.ConsoleIO]::ReadLine()
+        if ($null -ne $line) { return $line }
+    } catch {}
+    return (Read-Host $Prompt)
 }
 
 # ── Native download engine ────────────────────────────────────────────────────
