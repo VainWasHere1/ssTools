@@ -192,12 +192,18 @@ if (-not ('SsTools.ConsoleIO' -as [type])) {
 
 function Read-ConsoleLine {
     param([string]$Prompt)
+    # When stdin is a real TTY, Read-Host works fine and draws its own prompt.
+    # Only reach for CONIN$ when stdin is redirected (the irm|iex case), so we
+    # don't end up printing the prompt twice.
+    if (-not [Console]::IsInputRedirected) {
+        return (Read-Host $Prompt)
+    }
     Write-Host -NoNewline "${Prompt}: "
     try {
         $line = [SsTools.ConsoleIO]::ReadLine()
         if ($null -ne $line) { return $line }
     } catch {}
-    return (Read-Host $Prompt)
+    return ''
 }
 
 # ── Native download engine ────────────────────────────────────────────────────
